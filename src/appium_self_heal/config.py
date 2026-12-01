@@ -19,6 +19,7 @@ class AppiumConfig:
     device_name: str = os.getenv("ANDROID_DEVICE_NAME", "Android Emulator")
     app_path: str = os.getenv("ANDROID_APP_PATH", "apps/mda-2.2.0-238.apk")
     explicit_wait_timeout: float = float(os.getenv("EXPLICIT_WAIT_TIMEOUT_SECONDS", "10.0"))
+    healing_model: str = os.getenv("HEALING_MODEL", "google_genai:gemini-3.5-flash-lite")
 
     @property
     def test_username(self) -> str:

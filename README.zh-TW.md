@@ -193,6 +193,8 @@ pytest tests/ -v
 | `ANDROID_APP_PATH` | `"apps/mda-2.2.0-238.apk"` | 目標 APK 相對或絕對路徑 |
 | `EXPLICIT_WAIT_TIMEOUT_SECONDS` | `10.0` | UI 狀態明確同步逾時秒數 |
 | `EMULATOR_BOOT_TIMEOUT_SECONDS` | `120` | `wait_for_emulator.sh` 開機檢測逾時秒數 |
+| `GOOGLE_API_KEY` | *(None)* | Gemini API key，僅 LLM locator 自癒需要 |
+| `HEALING_MODEL` | `google_genai:gemini-3.5-flash-lite` | 自癒 agent 使用的 LangChain model id |
 
 ---
 
@@ -214,11 +216,38 @@ pytest tests/ -v
 
 ---
 
+## LLM Locator 自癒
+
+當測試以 `failure_kind=locator_timeout` 失敗時，以 Gemini 驅動的 LangChain agent 會診斷失敗原因並建議替代 locator。它**不會修改程式碼、不會重跑測試，也不會把失敗變成通過**；每個建議都需人工審核。
+
+安裝選用相依套件，並在 `.env` 設定 `GOOGLE_API_KEY`：
+```bash
+pip install -e ".[heal]"
+```
+
+對失敗存證資料夾執行：
+```bash
+PYTHONPATH=src python -m appium_self_heal.healing test-results/<test-id> [--model google_genai:<model>]
+```
+
+運作方式：
+- **輸入**：`failure.json`、已遮蔽的 `page-source.xml`（轉成精簡元素清單）、`screenshot.png`，以及失敗的 Screen Object 原始碼。
+- **工具**：`validate_locator` 讓 agent 檢查候選 locator 在擷取的 page source 中命中幾個元素。
+- **判斷**：`locator_changed`（同一元素、屬性改變）、`element_missing`、`wrong_screen`（例如前一步沒有成功換頁）或 `uncertain`。Agent 被要求依元素用途與截圖判斷，而非名稱相似度，且寧可不修也不要猜。
+- **程式檢查**：LLM 的答案會在程式中重新驗證。必須使用允許的策略（Accessibility ID、resource-id 或單層 `UiSelector`，絕不用 XPath），且恰好命中 agent 指定的元素，否則標為 `rejected`。由於 model 不一定遵守優先順序，`recommended_locator` 會依 `AGENTS.md` 給出該元素優先順序最高的唯一 locator。
+- **輸出**：在存證資料夾寫出 `healing.json`，`status` 為 `proposed` / `rejected` / `not_healed`。Exit code `0` = 有建議、`1` = 無建議、`2` = 非 locator 逾時或缺少輸入 / key。
+
+> [!WARNING]
+> 截圖與 page source 會送到 Gemini API。Page source 中的帳密已遮蔽，但截圖沒有：輸入在可見欄位的文字（例如測試帳號）可能出現在截圖中。請只使用測試帳號。
+
+---
+
 ## 專案目錄結構
 
 - [`src/appium_self_heal/`](src/appium_self_heal/)：核心執行期設定模組與共用工具。
 - [`src/appium_self_heal/screens/`](src/appium_self_heal/screens/)：Screen Object 模型（`BaseScreen`、`ProductsScreen`、`ProductDetailsScreen`、`CartScreen`、`LoginScreen`、`CheckoutAddressScreen`、`CheckoutPaymentScreen`、`CheckoutReviewScreen`、`CheckoutCompleteScreen`），封裝畫面 locators、領域操作與明確等待同步基元。
 - [`tests/conftest.py`](tests/conftest.py)：管理 Appium WebDriver 生命週期、測試帳密 fixture 與失敗診斷收集 hook 的 pytest fixtures。
+- [`src/appium_self_heal/healing/`](src/appium_self_heal/healing/)：LangChain + Gemini locator 自癒 agent、離線 locator 驗證與 CLI。
 - [`src/appium_self_heal/diagnostics.py`](src/appium_self_heal/diagnostics.py)：失敗分類、結構化 `failure.json` 內容與 page source 遮蔽的純函式。
 - [`tests/smoke/`](tests/smoke/)：驗證 session 建立與 App 就緒的 smoke test 測試集。
 - [`tests/e2e/`](tests/e2e/)：驗證跨畫面使用者旅程與資料一致性的 E2E 測試集（`test_product_details.py`、`test_cart.py`、`test_checkout.py`）。

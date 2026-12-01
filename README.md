@@ -192,6 +192,8 @@ Settings can be customized via environment variables or `.env`:
 | `ANDROID_APP_PATH` | `"apps/mda-2.2.0-238.apk"` | Path to target APK file |
 | `EXPLICIT_WAIT_TIMEOUT_SECONDS` | `10.0` | Default timeout for UI state synchronization |
 | `EMULATOR_BOOT_TIMEOUT_SECONDS` | `120` | Timeout for `wait_for_emulator.sh` boot check |
+| `GOOGLE_API_KEY` | *(None)* | Gemini API key, required only for LLM locator healing |
+| `HEALING_MODEL` | `google_genai:gemini-3.5-flash-lite` | LangChain model id used by the healing agent |
 
 ---
 
@@ -213,11 +215,38 @@ Explicit waits in `BaseScreen` raise `LocatorTimeoutError` (a subclass of Seleni
 
 ---
 
+## LLM Locator Healing
+
+When a test fails with `failure_kind=locator_timeout`, a LangChain agent backed by Gemini diagnoses the failure and proposes a replacement locator. It **never edits code, reruns tests, or turns a failure green**; a human reviews every proposal.
+
+Install the optional dependencies and set `GOOGLE_API_KEY` in `.env`:
+```bash
+pip install -e ".[heal]"
+```
+
+Run it on a failure artifact directory:
+```bash
+PYTHONPATH=src python -m appium_self_heal.healing test-results/<test-id> [--model google_genai:<model>]
+```
+
+How it works:
+- **Input**: `failure.json`, the redacted `page-source.xml` (as a compact element list), `screenshot.png`, and the failing Screen Object's source code.
+- **Tool**: `validate_locator` lets the agent check how many elements a candidate locator matches in the captured page source.
+- **Verdict**: `locator_changed` (same element, changed attributes), `element_missing`, `wrong_screen` (e.g. a previous step did not navigate), or `uncertain`. The agent is instructed to judge by the element's purpose and screenshot rather than name similarity, and to prefer not healing over guessing.
+- **Code check**: the answer is re-validated in code. A proposal is `rejected` unless it uses an allowed strategy (Accessibility ID, resource-id, or a plain `UiSelector`; never XPath) and matches exactly the element the agent identified. `recommended_locator` gives the highest-priority unique locator for that element per `AGENTS.md`, since the model does not always follow the priority order.
+- **Output**: `healing.json` in the artifact directory with `status` `proposed` / `rejected` / `not_healed`. Exit code `0` = proposed, `1` = no proposal, `2` = not a locator timeout or missing input/key.
+
+> [!WARNING]
+> The screenshot and page source are sent to the Gemini API. Page source credentials are redacted, but the screenshot is not: text typed into visible fields (e.g. the test username) can appear in it. Use test accounts only.
+
+---
+
 ## Repository Structure
 
 - [`src/appium_self_heal/`](src/appium_self_heal/): Core runtime configuration and utilities.
 - [`src/appium_self_heal/screens/`](src/appium_self_heal/screens/): Screen Object models (`BaseScreen`, `ProductsScreen`, `ProductDetailsScreen`, `CartScreen`, `LoginScreen`, `CheckoutAddressScreen`, `CheckoutPaymentScreen`, `CheckoutReviewScreen`, `CheckoutCompleteScreen`) encapsulating locators, domain actions, and explicit wait synchronization.
 - [`tests/conftest.py`](tests/conftest.py): Pytest fixtures managing Appium driver lifecycle, test credentials, and failure diagnostics hook.
+- [`src/appium_self_heal/healing/`](src/appium_self_heal/healing/): LangChain + Gemini locator healing agent, offline locator validation, and CLI.
 - [`src/appium_self_heal/diagnostics.py`](src/appium_self_heal/diagnostics.py): Pure helpers for failure classification, structured `failure.json` context, and page source redaction.
 - [`tests/smoke/`](tests/smoke/): Smoke test suite verifying session creation and app readiness.
 - [`tests/e2e/`](tests/e2e/): Cross-screen E2E test suite validating user journeys (`test_product_details.py`, `test_cart.py`, `test_checkout.py`).
